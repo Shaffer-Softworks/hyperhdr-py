@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "hyperhdr-py-sickkick"
-version = "0.2.3"
+version = "0.2.4"
 description = "HyperHDR Ambient Lighting Python Package"
 authors = ["sickkick <sickkick40@gmail.com>"]
 classifiers = [
