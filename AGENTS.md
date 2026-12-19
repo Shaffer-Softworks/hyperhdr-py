@@ -38,6 +38,8 @@ Python client for **[HyperHDR](https://github.com/awawa-dev/HyperHDR)** ambient 
 
 ## Recent versions
 
+- **Unreleased** — `async_update_config_section`; `async_update_smoothing_config` now writes the full instance config. HyperHDR's `setconfig` treats the payload as the whole config and resets missing sections (LED device to `file`, one LED), see hyperhdr-ha #137.
+
 - **0.2.3** — `async_set_config`, `async_get_smoothing_config`, `async_update_smoothing_config`; legacy `async_set_smoothing` is time-only (HyperHDR v22 schema).
 - **0.2.2** — average color via `current-state`/`average-color`; stream auth failure handling.
 - **0.2.0** — WebSocket LED streaming module and extras.

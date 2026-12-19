@@ -87,9 +87,35 @@ async def test_get_smoothing_config_caches() -> None:
     assert client.smoothing == smooth
 
 
+def _full_config(smoothing: dict[str, Any]) -> dict[str, Any]:
+    """A trimmed but complete-looking instance config."""
+    return {
+        "device": {"type": "ddp", "host": "10.0.0.5", "port": 4048},
+        "leds": [{"hmin": 0, "hmax": 0.1, "vmin": 0, "vmax": 0.08}] * 3,
+        "color": {"imageToLedMappingType": "multicolor_mean"},
+        "automaticToneMapping": {"enable": False, "tone_mapping_mode": 1},
+        const.KEY_SMOOTHING: smoothing,
+    }
+
+
+def _get_config_response(info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        const.KEY_SUCCESS: True,
+        const.KEY_COMMAND: f"{const.KEY_CONFIG}-{const.KEY_GET_CONFIG}",
+        const.KEY_INFO: info,
+    }
+
+
+def _set_ok() -> dict[str, Any]:
+    return {
+        const.KEY_SUCCESS: True,
+        const.KEY_COMMAND: f"{const.KEY_CONFIG}-{const.KEY_SET_CONFIG}",
+    }
+
+
 @pytest.mark.asyncio
 async def test_update_smoothing_config_merge_patch() -> None:
-    """update_smoothing_config merges fields into a full smoothing object."""
+    """update_smoothing_config merges fields and writes the full config back."""
     client = HyperHDRClient("127.0.0.1")
     current = {
         "antiFlickeringFilter": True,
@@ -103,16 +129,12 @@ async def test_update_smoothing_config_merge_patch() -> None:
         "enable": True,
         "y_limit": 0.03,
     }
-    client._update_smoothing(current)
-
+    full = _full_config(current)
     set_calls: list[dict[str, Any]] = []
 
     async def fake_set_config(**kwargs: Any) -> dict[str, Any]:
         set_calls.append(kwargs)
-        return {
-            const.KEY_SUCCESS: True,
-            const.KEY_COMMAND: f"{const.KEY_CONFIG}-{const.KEY_SET_CONFIG}",
-        }
+        return _set_ok()
 
     async def fake_get_smoothing() -> dict[str, Any]:
         patched = dict(current)
@@ -120,6 +142,9 @@ async def test_update_smoothing_config_merge_patch() -> None:
         client._update_smoothing(patched)
         return patched
 
+    client.async_get_config = AsyncMock(  # type: ignore[method-assign]
+        return_value=_get_config_response(full)
+    )
     client.async_set_config = AsyncMock(side_effect=fake_set_config)  # type: ignore[method-assign]
     client.async_get_smoothing_config = AsyncMock(  # type: ignore[method-assign]
         side_effect=fake_get_smoothing
@@ -128,6 +153,87 @@ async def test_update_smoothing_config_merge_patch() -> None:
     result = await client.async_update_smoothing_config(antiFlickeringFilter=False)
     assert result is not None
     assert result["antiFlickeringFilter"] is False
-    assert set_calls[0]["config"]["smoothing"]["antiFlickeringFilter"] is False
-    assert set_calls[0]["config"]["smoothing"]["type"] == "HybridRgbInterpolator"
-    assert set_calls[0]["config"]["smoothing"]["time_ms"] == 150
+    sent = set_calls[0]["config"]
+    assert sent["smoothing"]["antiFlickeringFilter"] is False
+    assert sent["smoothing"]["type"] == "HybridRgbInterpolator"
+    assert sent["smoothing"]["time_ms"] == 150
+    # Every other section goes back unchanged (#137 in hyperhdr-ha).
+    for key in ("device", "leds", "color", "automaticToneMapping"):
+        assert sent[key] == full[key]
+    # The caller's copy is not mutated.
+    assert full["smoothing"]["antiFlickeringFilter"] is True
+
+
+@pytest.mark.asyncio
+async def test_update_smoothing_config_refuses_partial_config() -> None:
+    """No write when getconfig does not return a full instance config."""
+    client = HyperHDRClient("127.0.0.1")
+    client.async_get_config = AsyncMock(  # type: ignore[method-assign]
+        return_value=_get_config_response({const.KEY_SMOOTHING: {"time_ms": 150}})
+    )
+    client.async_set_config = AsyncMock(return_value=_set_ok())  # type: ignore[method-assign]
+
+    assert await client.async_update_smoothing_config(time_ms=200) is None
+    client.async_set_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_smoothing_config_getconfig_fails() -> None:
+    """No write when getconfig fails (e.g. no admin auth)."""
+    client = HyperHDRClient("127.0.0.1")
+    client.async_get_config = AsyncMock(  # type: ignore[method-assign]
+        return_value={const.KEY_SUCCESS: False, "error": "No Authorization"}
+    )
+    client.async_set_config = AsyncMock(return_value=_set_ok())  # type: ignore[method-assign]
+
+    assert await client.async_update_smoothing_config(time_ms=200) is None
+    client.async_set_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_config_section_sends_full_config() -> None:
+    """update_config_section replaces one section and keeps the rest."""
+    client = HyperHDRClient("127.0.0.1")
+    full = _full_config({"time_ms": 150})
+    client.async_get_config = AsyncMock(  # type: ignore[method-assign]
+        return_value=_get_config_response(full)
+    )
+    client.async_set_config = AsyncMock(return_value=_set_ok())  # type: ignore[method-assign]
+
+    atm = {"enable": True, "tone_mapping_mode": 1}
+    written = await client.async_update_config_section("automaticToneMapping", atm)
+
+    assert written is not None
+    sent = client.async_set_config.call_args.kwargs["config"]
+    assert sent["automaticToneMapping"] == atm
+    assert sent["device"] == full["device"]
+    assert sent["leds"] == full["leds"]
+    assert sent["smoothing"] == full["smoothing"]
+    assert set(sent) == set(full)
+
+
+@pytest.mark.asyncio
+async def test_update_config_section_set_fails() -> None:
+    """A rejected setconfig returns None."""
+    client = HyperHDRClient("127.0.0.1")
+    client.async_get_config = AsyncMock(  # type: ignore[method-assign]
+        return_value=_get_config_response(_full_config({}))
+    )
+    client.async_set_config = AsyncMock(  # type: ignore[method-assign]
+        return_value={const.KEY_SUCCESS: False, "error": "Save settings failed"}
+    )
+    assert await client.async_update_config_section("smoothing", {}) is None
+
+
+@pytest.mark.asyncio
+async def test_update_config_section_rejects_partial_current_config() -> None:
+    """A partial current_config is never written back."""
+    client = HyperHDRClient("127.0.0.1")
+    client.async_set_config = AsyncMock(return_value=_set_ok())  # type: ignore[method-assign]
+    assert (
+        await client.async_update_config_section(
+            "smoothing", {}, current_config={"smoothing": {}}
+        )
+        is None
+    )
+    client.async_set_config.assert_not_called()

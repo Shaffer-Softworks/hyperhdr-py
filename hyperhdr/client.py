@@ -1751,21 +1751,28 @@ class HyperHDRClient:
     ) -> dict[str, Any] | None:
         """Merge-patch smoothing config and write via config/setconfig.
 
-        Reads the current smoothing object (cached or via getconfig), applies
-        ``fields``, then sends a full ``{"smoothing": {...}}`` fragment because
-        HyperHDR's schema uses ``additionalProperties: false``.
+        Reads the current instance config via getconfig, merges ``fields`` into
+        its ``smoothing`` object and writes the whole config back (see
+        :meth:`async_update_config_section`).
 
         Returns the updated smoothing dict on success, otherwise None.
         """
-        current = self._smoothing_config
-        if current is None:
-            current = await self.async_get_smoothing_config()
-        if current is None:
+        info = _full_instance_config(await self.async_get_config())
+        if info is None:
+            _LOGGER.warning(
+                "Not writing HyperHDR smoothing config: could not read the full "
+                "instance config"
+            )
+            return None
+        current = info.get(const.KEY_SMOOTHING)
+        if not isinstance(current, dict):
             return None
         merged = copy.deepcopy(current)
         merged.update(fields)
-        set_resp = await self.async_set_config(config={const.KEY_SMOOTHING: merged})
-        if not ResponseOK(set_resp):
+        written = await self.async_update_config_section(
+            const.KEY_SMOOTHING, merged, current_config=info
+        )
+        if written is None:
             return None
         # Re-read so defaults / server-side normalization are reflected.
         refreshed = await self.async_get_smoothing_config()
@@ -1773,6 +1780,46 @@ class HyperHDRClient:
             return refreshed
         self._update_smoothing(merged)
         return copy.deepcopy(merged)
+
+    async def async_update_config_section(
+        self,
+        section: str,
+        value: Any,
+        *,
+        current_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Replace one section of the instance config and save it safely.
+
+        HyperHDR's config/setconfig validates the payload as the *entire*
+        instance config: any section left out is recreated with its defaults
+        and saved (the LED device becomes ``file``, the LED layout becomes one
+        LED, and so on). So this reads the full config with getconfig (unless
+        ``current_config`` is given), replaces ``section`` and sends the whole
+        object back. HyperHDR only rewrites sections whose content changed, so
+        the LED device is not restarted.
+
+        Refuses to write (returns None) when the config does not look like a
+        full instance config, rather than risk a reset.
+
+        Returns the config that was written on success, otherwise None.
+        """
+        if current_config is None:
+            current_config = _full_instance_config(await self.async_get_config())
+        elif not _looks_like_full_instance_config(current_config):
+            current_config = None
+        if current_config is None:
+            _LOGGER.warning(
+                "Not writing HyperHDR config section %s: could not read the full "
+                "instance config",
+                section,
+            )
+            return None
+        full = copy.deepcopy(current_config)
+        full[section] = copy.deepcopy(value)
+        set_resp = await self.async_set_config(config=full)
+        if not ResponseOK(set_resp):
+            return None
+        return full
 
     # ==================================================================================
     # ** HDR Tone Mapping Control (v21+) **
@@ -1858,10 +1905,15 @@ class HyperHDRClient:
     async_get_config = AwaitResponseWrapper(async_send_get_config)
 
     async def async_send_set_config(self, *_: Any, **kwargs: Any) -> bool:
-        """Write a configuration fragment via config/setconfig.
+        """Write the instance configuration via config/setconfig.
+
+        HyperHDR treats ``config`` as the whole instance config and fills any
+        missing section with defaults before saving, so a fragment such as
+        ``{"smoothing": {...}}`` resets the LED device, layout and the rest.
+        Use :meth:`async_update_config_section` to change one section.
 
         Parameters:
-            config: dict - Fragment to merge (e.g. ``{"smoothing": {...}}``)
+            config: dict - The full instance config (from getconfig ``info``)
         """
         if const.KEY_CONFIG not in kwargs:
             raise ValueError(
@@ -2125,6 +2177,28 @@ class SwitchInstanceResponseOK(ResponseOK):
                 lambda r: r.get(const.KEY_INFO, {}).get(const.KEY_INSTANCE) is not None
             ],
         )
+
+
+# Sections every HyperHDR instance config has. Checked before writing a config
+# back, because config/setconfig replaces the whole instance config.
+_INSTANCE_CONFIG_REQUIRED_KEYS = ("device", "leds")
+
+
+def _looks_like_full_instance_config(info: Any) -> bool:
+    """Return True if ``info`` looks like a complete instance config."""
+    return isinstance(info, dict) and all(
+        key in info for key in _INSTANCE_CONFIG_REQUIRED_KEYS
+    )
+
+
+def _full_instance_config(response: Any) -> dict[str, Any] | None:
+    """Return a copy of the complete instance config in a getconfig response."""
+    if not ResponseOK(response):
+        return None
+    info = response.get(const.KEY_INFO)
+    if not _looks_like_full_instance_config(info):
+        return None
+    return copy.deepcopy(info)
 
 
 def generate_random_auth_id() -> str:
