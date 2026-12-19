@@ -22,7 +22,7 @@ This library builds on [Dermot Duffy](https://github.com/dermotduffy)’s [hyper
 
 - **Average color** — `async_get_average_color()` via `current-state` / `average-color` (v20+)
 - **Smoothing** — legacy time RPC (`async_set_smoothing`) plus v22 config helpers (`async_get_smoothing_config` / `async_update_smoothing_config`)
-- **Config set** — authenticated `async_set_config` for config fragments (v22+)
+- **Config set** — `async_update_config_section` changes one section of the instance config safely; raw `async_set_config` takes the *whole* instance config
 - **HDR tone mapping** — mode and automatic detection (v21+)
 - **Service discovery** — discover HyperHDR instances on the network
 - **LED WebSocket streams** — `HyperHDRLedColorsStream` / `HyperHDRLedGradientStream` with token or admin-password auth
@@ -70,6 +70,16 @@ await hc.async_update_smoothing_config(
     time_ms=150,
     antiFlickeringFilter=True,
     continuousOutput=True,
+)
+```
+
+### Changing other config sections
+
+`config/setconfig` replaces the whole instance config: HyperHDR fills any section you leave out with its defaults, which resets the LED device and layout. Don't send a fragment to `async_set_config`. Use `async_update_config_section`, which reads the full config, swaps one section and writes it all back:
+
+```python
+await hc.async_update_config_section(
+    "automaticToneMapping", {**current_atm, "enable": True}
 )
 ```
 
